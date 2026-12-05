@@ -140,11 +140,19 @@ const $=s=>document.querySelector(s);
 const KEY='pb_'+CFG.slug+'_';
 const store={get(k){try{return JSON.parse(localStorage.getItem(KEY+k))}catch(e){return null}},set(k,v){try{localStorage.setItem(KEY+k,JSON.stringify(v))}catch(e){}}};
 const SPL=CFG.smallPrint.lines;
-const state={tid:TEMPLATES[0].id,size:'feed',logo:'',vals:store.get('vals')||{},photos:{},pos:{},zoom:{},bright:{},
+const state={tid:TEMPLATES[0].id,size:'feed',logo:'',vals:store.get('vals')||{},photos:{},pos:{},zoom:{},bright:{},post:'free1',freeN:1,
   sp:store.get('sp')||{on:[SPL[0]?SPL[0].on:false,SPL[1]?SPL[1].on:false,false],custom:''},plan:store.get('plan')||null,planIdx:-1};
 const tpl=()=>TEMPLATES.find(t=>t.id===state.tid);
 const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-function val(t,f){const v=(state.vals[t.id]||{})[f.key];return v==null?f.default:v}
+// Every post keeps its own words, photo, photo settings, logo choice and extra small print line.
+// A plan row is one post: its words live on the row (state.plan.rows[i].vals) and its photos under its own post key.
+// A post made without a plan keeps the last words typed for that template, but always starts with the sample photo.
+// Nothing is ever shared between two posts just because they use the same template.
+const planRow=()=>state.plan&&state.planIdx>=0?state.plan.rows[state.planIdx]:null;
+function curVals(t){const r=planRow();if(r&&r.tid===t.id)return r.vals||(r.vals={});return state.vals[t.id]||(state.vals[t.id]={})}
+function saveVals(){if(planRow())store.set('plan',state.plan);else store.set('vals',state.vals)}
+function newFreePost(){state.post='free'+(++state.freeN);state.planIdx=-1}
+function val(t,f){const v=curVals(t)[f.key];return v==null?f.default:v}
 document.getElementById('hdrLogo').src=ASSETS[CFG.headerLogo];
 // Logos: each layout lists the logo files that work on it, best first (written by check.py --fix-logos).
 // state.logo is the VA's own pick for the post on screen ('' means use the best one for this layout).
@@ -156,8 +164,9 @@ function logoFor(t,o){if(o&&o.logo&&ASSETS[o.logo])return o.logo;const keys=logo
 // Square and Google posts use the layout's own square version when it has one.
 const shapeOf=(t,size)=>t.square&&(size==='square'||size==='google')?'sq':'';
 const shapeIn=(t,o)=>o&&o.shape!=null?o.shape:shapeOf(t,state.size);
-const slots=t=>[t.photo?{k:t.id,n:'',sample:t.photo,pos:t.pos,label:(t.photoLabels||[])[0]||'Photo'}:null,
-  t.photo2?{k:t.id+'#2',n:'2',sample:t.photo2,pos:t.pos2,label:(t.photoLabels||[])[1]||'Second photo'}:null].filter(Boolean);
+// Slot keys start with the post's own key, so two posts on the same template never share a photo.
+const slots=t=>[t.photo?{k:state.post+'|'+t.id,n:'',sample:t.photo,pos:t.pos,label:(t.photoLabels||[])[0]||'Photo'}:null,
+  t.photo2?{k:state.post+'|'+t.id+'#2',n:'2',sample:t.photo2,pos:t.pos2,label:(t.photoLabels||[])[1]||'Second photo'}:null].filter(Boolean);
 
 // ---- One definition of how a post is filled, used by the preview, the download and the engine's check script ----
 function fieldHTML(f,raw){
@@ -177,7 +186,7 @@ function smallPrint(t,sp){
 // o (all optional): {vals:{field:text}, logo:key, sp:{on:[a,b,c],custom:text}}. Anything not given comes from what is on screen.
 const zsrc={},zkey={};
 function fillHTML(t,o){
-  o=o||{};const vals=o.vals||state.vals[t.id]||{};
+  o=o||{};const vals=o.vals||curVals(t);
   const map={logo:ASSETS[logoFor(t,o)],icon:ASSETS[CFG.icon],smallprint:smallPrint(t,o.sp||state.sp)};
   for(const s of slots(t)){const pos=state.pos[s.k]||s.pos||[50,50];
     map['photo'+s.n]=zsrc[s.k]||state.photos[s.k]||PHOTOS[s.sample]||'';map['px'+s.n]=pos[0];map['py'+s.n]=pos[1];map['pb'+s.n]=state.bright[s.k]||1}
@@ -265,7 +274,7 @@ function buildLogos(){
 function buildTpls(){
   const box=$('#tpls');box.innerHTML='';
   for(const t of TEMPLATES){const b=document.createElement('button');b.className='tpl';b.setAttribute('aria-pressed',t.id===state.tid);
-    b.innerHTML='<small>'+esc(t.group)+'</small><b>'+esc(t.name)+'</b>';b.onclick=()=>{state.tid=t.id;state.logo='';state.planIdx=-1;rebuild()};box.appendChild(b)}
+    b.innerHTML='<small>'+esc(t.group)+'</small><b>'+esc(t.name)+'</b>';b.onclick=()=>{newFreePost();state.tid=t.id;state.logo='';rebuild()};box.appendChild(b)}
 }
 function checks(f,v){
   const out=[],C=CFG.checks||{};
@@ -288,7 +297,7 @@ function buildForm(){
     const el=document.createElement(f.kind==='text'?'input':'textarea');if(f.kind==='text')el.type='text';el.id=id;el.value=val(t,f);
     const w=document.createElement('div');
     const upd=()=>{w.innerHTML=checks(f,el.value).map(([c,m])=>'<div class="warn '+c+'">'+esc(m)+'</div>').join('')};
-    el.oninput=()=>{(state.vals[t.id]=state.vals[t.id]||{})[f.key]=el.value;store.set('vals',state.vals);upd();schedule()};
+    el.oninput=()=>{curVals(t)[f.key]=el.value;saveVals();upd();schedule()};
     upd();box.append(lab,el,w);
   }
 }
@@ -296,7 +305,7 @@ function buildSmallPrint(){
   const t=tpl();const box=$('#spBox');box.innerHTML='';
   $('#spNone').style.display=t.sp?'none':'';box.style.display=t.sp?'':'none';
   if(!t.sp)return;
-  const save=()=>{store.set('sp',state.sp);schedule()};
+  const save=()=>{store.set('sp',state.sp);const r=planRow();if(r){r.sp={on2:!!state.sp.on[2],custom:state.sp.custom};store.set('plan',state.plan)}schedule()};
   const row=(i,text,locked)=>{const lab=document.createElement('label');lab.className='tick';const cb=document.createElement('input');cb.type='checkbox';
     cb.checked=locked||state.sp.on[i];cb.disabled=!!locked;cb.onchange=()=>{state.sp.on[i]=cb.checked;save()};
     const sp=document.createElement('span');sp.textContent=text+(locked?' (always shown)':'');lab.append(cb,sp);box.appendChild(lab);return cb};
@@ -311,8 +320,8 @@ function buildSmallPrint(){
 function seg(id,key){const s=document.getElementById(id);s.onclick=e=>{const b=e.target.closest('button');if(!b)return;
   state[key]=b.dataset.v;[...s.children].forEach(c=>c.setAttribute('aria-pressed',c===b));if(key==='size')buildForm();schedule()}}
 seg('size','size');
-$('#logoV').onclick=e=>{const b=e.target.closest('button');if(!b)return;const keys=logoKeys(tpl());state.logo=b.dataset.v===keys[0]?'':b.dataset.v;buildLogos();schedule()};
-$('#resetText').onclick=()=>{delete state.vals[tpl().id];store.set('vals',state.vals);buildForm();schedule()};
+$('#logoV').onclick=e=>{const b=e.target.closest('button');if(!b)return;const keys=logoKeys(tpl());state.logo=b.dataset.v===keys[0]?'':b.dataset.v;const r=planRow();if(r){r.logo=state.logo;store.set('plan',state.plan)}buildLogos();schedule()};
+$('#resetText').onclick=()=>{const t=tpl(),r=planRow();if(r&&r.tid===t.id){const w=readWords(t,r.words);delete w.vals.__sp;r.vals=w.vals}else delete state.vals[t.id];saveVals();buildForm();schedule()};
 
 // ---- Photos ----
 let heicLib=null;
@@ -378,7 +387,7 @@ const DB={db:null,ok:true,
   async run(mode,fn){const db=await this.open();return new Promise((res,rej)=>{const tx=db.transaction('posts',mode);const q=fn(tx.objectStore('posts'));tx.oncomplete=()=>res(q&&q.result);tx.onerror=()=>rej(tx.error)})},
   all(){return this.run('readonly',s=>s.getAll()).then(a=>a.sort((x,y)=>y.id-x.id))},put(p){return this.run('readwrite',s=>s.put(p))},del(id){return this.run('readwrite',s=>s.delete(id))}};
 const KEEP=30;let lastSaved={sig:'',id:0};
-function snapshot(){const t=tpl();const sl={};for(const s of slots(t))sl[s.k]={photo:state.photos[s.k]||null,pos:state.pos[s.k]||null,zoom:state.zoom[s.k]||1,bright:state.bright[s.k]||1};
+function snapshot(){const t=tpl();const sl={};for(const s of slots(t))sl[s.n||'1']={photo:state.photos[s.k]||null,pos:state.pos[s.k]||null,zoom:state.zoom[s.k]||1,bright:state.bright[s.k]||1};
   const vals={};t.fields.forEach(f=>vals[f.key]=val(t,f));return {tid:t.id,name:t.name,vals,sp:JSON.parse(JSON.stringify(state.sp)),logo:logoFor(t),slots:sl}}
 async function remember(){
   try{
@@ -395,10 +404,11 @@ async function remember(){
 }
 function restore(p){
   const t=TEMPLATES.find(t=>t.id===p.tid);if(!t){$('#status').textContent='That template is no longer in this builder.';return}
-  state.tid=p.tid;state.vals[p.tid]=Object.assign({},p.vals);store.set('vals',state.vals);state.sp=p.sp;store.set('sp',state.sp);
-  state.logo=ASSETS[p.logo]?p.logo:'';state.size=SIZES[p.size]?p.size:'feed';state.planIdx=-1;
-  for(const k in p.slots){const s=p.slots[k];['photos','pos','zoom','bright'].forEach(n=>delete state[n][k]);
-    if(s.photo)state.photos[k]=s.photo;if(s.pos)state.pos[k]=s.pos;if(s.zoom>1)state.zoom[k]=s.zoom;if(s.bright!==1)state.bright[k]=s.bright}
+  newFreePost();state.tid=p.tid;state.vals[p.tid]=Object.assign({},p.vals);store.set('vals',state.vals);state.sp=p.sp;store.set('sp',state.sp);
+  state.logo=ASSETS[p.logo]?p.logo:'';state.size=SIZES[p.size]?p.size:'feed';
+  const sk=slots(t);
+  for(const k in p.slots){const s=p.slots[k],two=k==='2'||/#2$/.test(k),slot=sk.find(x=>x.n===(two?'2':''));if(!slot)continue;
+    if(s.photo)state.photos[slot.k]=s.photo;if(s.pos)state.pos[slot.k]=s.pos;if(s.zoom>1)state.zoom[slot.k]=s.zoom;if(s.bright!==1)state.bright[slot.k]=s.bright}
   lastSaved={sig:'',id:0};rebuild();window.scrollTo({top:0,behavior:'smooth'});
 }
 async function buildRecent(){
@@ -450,7 +460,7 @@ function loadPlan(text){
   const get=(r,k)=>k in col?(r[col[k]]||'').trim():'';
   const out=rows.slice(1).map(r=>({date:get(r,'date'),platform:get(r,'platform'),size:get(r,'size'),topic:get(r,'topic'),template:get(r,'template'),photo:get(r,'photo'),words:get(r,'words'),caption:get(r,'caption'),notes:get(r,'notes'),done:false})).filter(r=>r.template);
   if(!out.length)return 'No posts found in that plan.';
-  state.plan={rows:out};state.planIdx=-1;store.set('plan',state.plan);return '';
+  state.plan={id:Date.now(),rows:out};newFreePost();store.set('plan',state.plan);return '';
 }
 const findTpl=name=>TEMPLATES.find(t=>norm(t.name)===norm(name)||norm(t.id)===norm(name));
 // "Label: words" lines are matched to the template's boxes by label. Lines with no label continue the box above.
@@ -473,9 +483,13 @@ function readWords(t,text){
 function applyPlan(i){
   const r=state.plan.rows[i],t=findTpl(r.template);state.planIdx=i;
   if(!t){buildPlan(['No template called "'+r.template+'" in this builder. Choose the closest one and type the words in.']);return}
-  const w=readWords(t,r.words);state.tid=t.id;state.logo='';
-  state.sp.custom=w.vals.__sp||'';state.sp.on[2]=!!w.vals.__sp;delete w.vals.__sp;store.set('sp',state.sp);   // the extra small print line belongs to one post only
-  state.vals[t.id]=w.vals;store.set('vals',state.vals);
+  state.post='plan'+(state.plan.id||0)+'-row'+i;   // this row's own photos and photo settings
+  const w=readWords(t,r.words);state.tid=t.id;
+  const spPlan=w.vals.__sp||'';delete w.vals.__sp;
+  if(r.tid!==t.id||!r.vals){r.tid=t.id;r.vals=w.vals}   // first visit: words come from the plan; after that, the VA's edits to this row are kept
+  if(!r.sp)r.sp={on2:!!spPlan,custom:spPlan};
+  state.sp.custom=r.sp.custom;state.sp.on[2]=r.sp.on2;store.set('sp',state.sp);   // the extra small print line belongs to this post only
+  state.logo=r.logo||'';store.set('plan',state.plan);
   const s=norm(r.size);state.size=s.includes('square')?'square':s.includes('google')?'google':s.startsWith('story')?'story':'feed';
   lastSaved={sig:'',id:0};rebuild();buildPlan(w.notes);
 }
@@ -493,7 +507,7 @@ function buildPlan(notes){
 $('#planGo').onclick=async()=>{const f=$('#planFile').files[0];const text=f?await f.text():$('#planPaste').value;
   if(!text.trim()){$('#planMsg').innerHTML='<div class="warn">Choose a plan file or paste the rows first.</div>';return}
   const err=loadPlan(text);$('#planMsg').innerHTML=err?'<div class="warn bad">'+esc(err)+'</div>':'';if(!err){$('#planPaste').value='';$('#planFile').value='';$('#planLoad').open=false;buildPlan()}};
-$('#planClear').onclick=()=>{state.plan=null;state.planIdx=-1;store.set('plan',null);buildPlan()};
+$('#planClear').onclick=()=>{state.plan=null;newFreePost();store.set('plan',null);buildPlan()};
 function planTemplate(){
   const q=v=>'"'+String(v).replace(/"/g,'""')+'"',rows=[['Date','Platform','Size','Topic','Template','Photo','Image words','Caption','Notes','VA: Scheduled']];
   for(const t of TEMPLATES)rows.push(['','','Feed',t.group,t.name,t.photo?'(photo file name)':'',t.fields.map(f=>f.label+': '+f.default).join('\n'),'','','']);
@@ -504,7 +518,7 @@ $('#capCopy').onclick=async()=>{const el=$('#caption');try{await navigator.clipb
 
 // Hooks for the engine's scripts and for testing in the browser console.
 const byId=id=>TEMPLATES.find(t=>t.id===id);
-window.__pb={logoFor,CFG,TEMPLATES,SIZES,state,render,rebuild,renderPost,compose,composeStory,fillHTML,postDoc,buildForm,buildTpls,buildSmallPrint,loadPlan,applyPlan,planTemplate,readWords,restore,DB,get current(){return current},
+window.__pb={slots,curVals,newFreePost,planRow,logoFor,CFG,TEMPLATES,SIZES,state,render,rebuild,renderPost,compose,composeStory,fillHTML,postDoc,buildForm,buildTpls,buildSmallPrint,loadPlan,applyPlan,planTemplate,readWords,restore,DB,get current(){return current},
   doc:(id,o)=>postDoc(byId(id),o),
   async png(id,size,o){const t=byId(id);size=size||'feed';const post=await renderPost(t,Object.assign({shape:shapeOf(t,size)},o));return compose(post,size).toDataURL('image/png')},
   async storyOf(dataURL){return compose(await loadImg(dataURL),'story').toDataURL('image/png')}};
